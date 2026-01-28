@@ -1,12 +1,14 @@
 """Enrollment Engine - Creates trusted short-term IdentityState."""
 import numpy as np
-from typing import List, Tuple, Optional
+from typing import List, Tuple, Optional, Dict
 from datetime import datetime, timedelta
 import logging
 
 from app.models.identity import IdentityState
+from app.models.payment import FaceCapture, PhraseCapture
 from app.extractors import FaceExtractor, VoiceExtractor, CrossModalExtractor
 from app.utils.media_decoder import MediaDecoder
+from app.utils.phrase_matcher import phrase_matcher
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -60,6 +62,58 @@ class EnrollmentEngine:
         self.anti_spoof_checker = AntiSpoofChecker()
         self.deepfake_checker = DeepfakeChecker()
         self.media_decoder = MediaDecoder()
+    
+    def detect_speech_onset(self, audio_data: np.ndarray, sample_rate: int = 16000) -> Tuple[int, int]:
+        """Detect speech onset and end in audio.
+        
+        Args:
+            audio_data: Audio waveform
+            sample_rate: Sample rate
+            
+        Returns:
+            (onset_sample, end_sample) - sample indices for speech segment
+        """
+        # Use energy-based VAD (Voice Activity Detection)
+        frame_length = int(0.025 * sample_rate)  # 25ms frames
+        hop_length = int(0.010 * sample_rate)   # 10ms hop
+        
+        energy = []
+        for i in range(0, len(audio_data) - frame_length, hop_length):
+            frame = audio_data[i:i + frame_length]
+            rms = np.sqrt(np.mean(frame ** 2))
+            energy.append(rms)
+        
+        if not energy:
+            return 0, len(audio_data)
+        
+        energy = np.array(energy)
+        threshold = np.mean(energy) * 0.3
+        
+        # Find first frame above threshold (speech onset)
+        onset_frame = 0
+        for i, e in enumerate(energy):
+            if e > threshold:
+                onset_frame = i
+                break
+        
+        # Find last frame above threshold (speech end)
+        end_frame = len(energy) - 1
+        for i in range(len(energy) - 1, -1, -1):
+            if energy[i] > threshold:
+                end_frame = i
+                break
+        
+        # Convert frame indices to sample indices
+        onset_sample = onset_frame * hop_length
+        end_sample = min((end_frame + 1) * hop_length, len(audio_data))
+        
+        logger.debug(
+            f"Speech detection: onset={onset_sample} ({onset_sample/sample_rate:.3f}s), "
+            f"end={end_sample} ({end_sample/sample_rate:.3f}s), "
+            f"duration={(end_sample-onset_sample)/sample_rate:.3f}s"
+        )
+        
+        return onset_sample, end_sample
     
     def split_audio_phrases(
         self, 
@@ -126,30 +180,323 @@ class EnrollmentEngine:
         
         return phrase_segments
     
-    async def enroll(
+    async def process_guided_face_captures(
         self,
-        video_data: str,
-        audio_data: str,
-        phrase_texts: List[str],
-        prompt_end_time: float,
-        capture_start_time: float,
-        capture_end_time: float
-    ) -> Tuple[Optional[IdentityState], Optional[str]]:
-        """Enroll a new identity.
+        face_captures: List[FaceCapture]
+    ) -> Tuple[Optional[List[np.ndarray]], Optional[str]]:
+        """Process guided face captures (3 poses: frontal, right, left).
         
         Args:
-            video_data: Base64 encoded video
-            audio_data: Base64 encoded audio
-            phrase_texts: List of phrase texts spoken
-            prompt_end_time: Timestamp when prompt ended
-            capture_start_time: Timestamp when capture started
-            capture_end_time: Timestamp when capture ended
+            face_captures: List of face captures (should be exactly 3)
+            
+        Returns:
+            (face_embeddings, error_message)
+        """
+        logger.info("-" * 80)
+        logger.info("GUIDED FACE CAPTURE - Processing 3 poses")
+        logger.info("-" * 80)
+        
+        if len(face_captures) != 3:
+            return None, f"Expected exactly 3 face captures, got {len(face_captures)}"
+        
+        # Expected poses: frontal, right, left
+        expected_poses = ['frontal', 'right', 'left']
+        pose_map = {cap.pose_type: cap for cap in face_captures}
+        
+        face_embeddings = []
+        
+        for pose_type in expected_poses:
+            if pose_type not in pose_map:
+                return None, f"Missing face capture for pose: {pose_type}"
+            
+            capture = pose_map[pose_type]
+            logger.info(f"  [FACE] Processing {pose_type} pose capture")
+            
+            # Decode video
+            frames = self.media_decoder.decode_video(capture.video_data)
+            if not frames:
+                return None, f"Failed to decode video for {pose_type} pose"
+            
+            # Extract ONE high-quality embedding (use middle frame or best frame)
+            best_frame_idx = len(frames) // 2
+            frame = frames[best_frame_idx]
+            
+            embedding = self.face_extractor.extract_embedding(frame)
+            if embedding is None:
+                return None, f"Failed to extract face embedding for {pose_type} pose"
+            
+            face_embeddings.append(embedding)
+            logger.info(f"  ✓ {pose_type} pose: embedding extracted")
+        
+        logger.info(f"✓ Guided face capture complete: {len(face_embeddings)} embeddings")
+        return face_embeddings, None
+    
+    async def process_guided_phrase_captures(
+        self,
+        phrase_captures: List[PhraseCapture],
+        max_retries: int = 2
+    ) -> Tuple[Optional[Dict], Optional[str]]:
+        """Process guided phrase captures with phrase matching.
+        
+        Args:
+            phrase_captures: List of phrase captures (should be exactly 3)
+            max_retries: Maximum retries per phrase
+            
+        Returns:
+            (result_dict, error_message) where result_dict contains:
+            - voice_embeddings: List of voice embeddings
+            - lip_audio_delays: List of lip-audio delays
+            - jaw_audio_correlations: List of jaw-audio correlations
+            - phrase_durations: List of phrase durations
+            - response_latencies: List of response latencies
+        """
+        logger.info("-" * 80)
+        logger.info("GUIDED PHRASE CAPTURE - Processing phrases with phrase matching")
+        logger.info("-" * 80)
+        
+        if len(phrase_captures) != 3:
+            return None, f"Expected exactly 3 phrase captures, got {len(phrase_captures)}"
+        
+        voice_embeddings = []
+        lip_audio_delays = []
+        jaw_audio_correlations = []
+        phrase_durations = []
+        response_latencies = []
+        
+        for i, capture in enumerate(phrase_captures):
+            logger.info(f"  [PHRASE {i+1}/3] Processing phrase: '{capture.phrase_text}'")
+            
+            # Decode audio
+            audio_waveform = self.media_decoder.decode_audio(capture.audio_data)
+            if audio_waveform is None:
+                return None, f"Failed to decode audio for phrase {i+1}"
+            
+            # Detect speech onset/end and extract only speech segment
+            onset_sample, end_sample = self.detect_speech_onset(audio_waveform)
+            speech_audio = audio_waveform[onset_sample:end_sample]
+            
+            if len(speech_audio) < 8000:  # Minimum 0.5 seconds
+                return None, f"Speech segment too short for phrase {i+1}"
+            
+            logger.info(
+                f"    Speech segment: {len(speech_audio)} samples "
+                f"({len(speech_audio)/16000:.3f}s)"
+            )
+            
+            # Phrase matching using ASR (handled by phrase_matcher)
+            matches, transcribed_text = phrase_matcher.match_phrase_from_audio(
+                capture.phrase_text,
+                speech_audio,
+                sample_rate=16000
+            )
+            
+            if not matches:
+                if transcribed_text:
+                    logger.error(
+                        f"    ✗ Phrase mismatch for phrase {i+1}: "
+                        f"expected '{capture.phrase_text}', got '{transcribed_text}'"
+                    )
+                    return None, (
+                        f"Phrase mismatch for phrase {i+1}. "
+                        f"Expected: '{capture.phrase_text}'. "
+                        f"Please say it once again."
+                    )
+                else:
+                    logger.error(f"    ✗ Failed to transcribe phrase {i+1}")
+                    return None, f"Failed to verify phrase {i+1}. Please try again."
+            
+            logger.info(f"    ✓ Phrase match confirmed")
+            
+            # Extract voice embedding from speech segment only
+            voice_embedding = self.voice_extractor.extract_embedding(speech_audio)
+            if voice_embedding is None:
+                return None, f"Failed to extract voice embedding for phrase {i+1}"
+            
+            voice_embeddings.append(voice_embedding)
+            logger.info(f"    ✓ Voice embedding extracted")
+            
+            # Decode video (only speech window frames)
+            frames = self.media_decoder.decode_video(capture.video_data)
+            if not frames:
+                return None, f"Failed to decode video for phrase {i+1}"
+            
+            # Extract cross-modal features from speech segment only
+            delay, correlation = self.cross_modal_extractor.process_frames(
+                frames, speech_audio
+            )
+            
+            if delay is not None:
+                lip_audio_delays.append(delay)
+                logger.info(f"    ✓ Lip-audio delay: {delay:.3f}s")
+            
+            if correlation is not None:
+                jaw_audio_correlations.append(correlation)
+                logger.info(f"    ✓ Jaw-audio correlation: {correlation:.3f}")
+            
+            # Compute temporal features
+            phrase_duration = capture.capture_end_time - capture.capture_start_time
+            response_latency = capture.capture_start_time - capture.prompt_end_time
+            
+            phrase_durations.append(phrase_duration)
+            response_latencies.append(response_latency)
+            
+            logger.info(
+                f"    ✓ Temporal: duration={phrase_duration:.3f}s, "
+                f"latency={response_latency:.3f}s"
+            )
+        
+        logger.info(f"✓ Guided phrase capture complete: {len(voice_embeddings)} embeddings")
+        
+        return {
+            'voice_embeddings': voice_embeddings,
+            'lip_audio_delays': lip_audio_delays,
+            'jaw_audio_correlations': jaw_audio_correlations,
+            'phrase_durations': phrase_durations,
+            'response_latencies': response_latencies
+        }, None
+    
+    async def enroll_guided(
+        self,
+        face_captures: List[FaceCapture],
+        phrase_captures: List[PhraseCapture]
+    ) -> Tuple[Optional[IdentityState], Optional[str]]:
+        """Enroll using guided capture mode.
+        
+        Args:
+            face_captures: List of 3 face captures (frontal, right, left)
+            phrase_captures: List of 3 phrase captures
             
         Returns:
             (IdentityState, error_message)
         """
         logger.info("=" * 60)
-        logger.info("Starting enrollment process")
+        logger.info("Starting GUIDED enrollment process")
+        logger.info("=" * 60)
+        
+        try:
+            # Step 1: Process guided face captures (3 poses)
+            face_embeddings, error = await self.process_guided_face_captures(face_captures)
+            if error:
+                return None, error
+            
+            # Security checks on face frames
+            all_frames = []
+            for capture in face_captures:
+                frames = self.media_decoder.decode_video(capture.video_data)
+                all_frames.extend(frames)
+            
+            logger.info("-" * 80)
+            logger.info("ENROLLMENT ENGINE - SECURITY CHECKS")
+            logger.info("-" * 80)
+            is_valid, error = await self.anti_spoof_checker.check(all_frames)
+            if not is_valid:
+                return None, f"Anti-spoof check failed: {error}"
+            
+            is_valid, error = await self.deepfake_checker.check(all_frames)
+            if not is_valid:
+                return None, f"Deepfake check failed: {error}"
+            
+            # Step 2: Process guided phrase captures
+            phrase_results, error = await self.process_guided_phrase_captures(phrase_captures)
+            if error:
+                return None, error
+            
+            voice_embeddings = phrase_results['voice_embeddings']
+            lip_audio_delays = phrase_results['lip_audio_delays']
+            jaw_audio_correlations = phrase_results['jaw_audio_correlations']
+            phrase_durations = phrase_results['phrase_durations']
+            response_latencies = phrase_results['response_latencies']
+            
+            # Step 3: Create IdentityState
+            logger.info("-" * 80)
+            logger.info("ENROLLMENT ENGINE - CREATING IDENTITY STATE")
+            logger.info("-" * 80)
+            
+            identity = IdentityState(
+                face_embeddings=[emb.tolist() for emb in face_embeddings],
+                voice_embeddings=[emb.tolist() for emb in voice_embeddings]
+            )
+            
+            identity.compute_centroids_and_variance()
+            
+            # Set cross-modal ranges
+            if lip_audio_delays:
+                identity.lip_audio_delay_range = (
+                    float(np.min(lip_audio_delays)),
+                    float(np.max(lip_audio_delays))
+                )
+            else:
+                identity.lip_audio_delay_range = (-0.2, 0.2)
+            
+            if jaw_audio_correlations:
+                identity.jaw_audio_correlation_range = (
+                    float(np.min(jaw_audio_correlations)),
+                    float(np.max(jaw_audio_correlations))
+                )
+            else:
+                identity.jaw_audio_correlation_range = (0.3, 1.0)
+            
+            # Set temporal ranges (use average response latency)
+            avg_latency = np.mean(response_latencies) if response_latencies else 1.0
+            identity.response_latency_range = (
+                max(0.0, avg_latency - 0.5),
+                avg_latency + 1.0
+            )
+            
+            # Set expiry
+            identity.expires_at = datetime.utcnow() + timedelta(days=settings.identity_expiry_days)
+            
+            logger.info("=" * 80)
+            logger.info("GUIDED ENROLLMENT COMPLETED SUCCESSFULLY")
+            logger.info("=" * 80)
+            
+            return identity, None
+            
+        except Exception as e:
+            import traceback
+            error_detail = f"{str(e)}\n{traceback.format_exc()}"
+            logger.error("=" * 80)
+            logger.error("GUIDED ENROLLMENT ERROR")
+            logger.error("=" * 80)
+            logger.error(f"Error: {error_detail}")
+            return None, f"Enrollment error: {str(e)}"
+    
+    async def enroll(
+        self,
+        video_data: Optional[str] = None,
+        audio_data: Optional[str] = None,
+        phrase_texts: Optional[List[str]] = None,
+        prompt_end_time: Optional[float] = None,
+        capture_start_time: Optional[float] = None,
+        capture_end_time: Optional[float] = None,
+        face_captures: Optional[List[FaceCapture]] = None,
+        phrase_captures: Optional[List[PhraseCapture]] = None
+    ) -> Tuple[Optional[IdentityState], Optional[str]]:
+        """Enroll a new identity (supports both legacy and guided modes).
+        
+        Args:
+            video_data: Base64 encoded video (legacy mode)
+            audio_data: Base64 encoded audio (legacy mode)
+            phrase_texts: List of phrase texts spoken (legacy mode)
+            prompt_end_time: Timestamp when prompt ended (legacy mode)
+            capture_start_time: Timestamp when capture started (legacy mode)
+            capture_end_time: Timestamp when capture ended (legacy mode)
+            face_captures: List of face captures (guided mode)
+            phrase_captures: List of phrase captures (guided mode)
+            
+        Returns:
+            (IdentityState, error_message)
+        """
+        # Check if guided mode
+        if face_captures is not None and phrase_captures is not None:
+            return await self.enroll_guided(face_captures, phrase_captures)
+        
+        # Legacy mode
+        if not video_data or not audio_data or not phrase_texts:
+            return None, "Missing required fields for enrollment"
+        
+        logger.info("=" * 60)
+        logger.info("Starting enrollment process (LEGACY MODE)")
         logger.info(f"Phrases to process: {len(phrase_texts)} - {phrase_texts}")
         logger.info(f"Timing: prompt_end={prompt_end_time:.3f}s, capture_start={capture_start_time:.3f}s, capture_end={capture_end_time:.3f}s")
         

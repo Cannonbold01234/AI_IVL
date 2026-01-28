@@ -11,13 +11,34 @@ const api = axios.create({
   },
 })
 
-export interface EnrollmentRequest {
+export interface FaceCapture {
+  pose_type: 'frontal' | 'right' | 'left'
   video_data: string
-  audio_data: string
-  phrase_texts: string[]
   prompt_end_time: number
   capture_start_time: number
   capture_end_time: number
+}
+
+export interface PhraseCapture {
+  phrase_text: string
+  video_data: string
+  audio_data: string
+  prompt_end_time: number
+  capture_start_time: number
+  capture_end_time: number
+}
+
+export interface EnrollmentRequest {
+  // Legacy mode fields
+  video_data?: string
+  audio_data?: string
+  phrase_texts?: string[]
+  prompt_end_time?: number
+  capture_start_time?: number
+  capture_end_time?: number
+  // Guided mode fields
+  face_captures?: FaceCapture[]
+  phrase_captures?: PhraseCapture[]
   user_id: string
 }
 

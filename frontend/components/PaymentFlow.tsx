@@ -43,10 +43,14 @@ export default function PaymentFlow({ userId }: PaymentFlowProps) {
     return new Promise((resolve) => {
       if ('speechSynthesis' in window) {
         const utterance = new SpeechSynthesisUtterance(phrase)
-        utterance.lang = 'en-IN'
+        utterance.lang = 'en-US'
         utterance.rate = 0.9
+        utterance.pitch = 1.0
         utterance.onend = () => {
           resolve()
+        }
+        utterance.onerror = () => {
+          resolve() // Resolve even on error to continue flow
         }
         window.speechSynthesis.speak(utterance)
       } else {
@@ -81,19 +85,25 @@ export default function PaymentFlow({ userId }: PaymentFlowProps) {
       const phrase = generatePhrase(paymentAmount, itemDescription)
       setExpectedPhrase(phrase)
 
-      // AI speaks first
+      // AI speaks first via TTS
       setStatus('AI is speaking the confirmation phrase...')
       const promptStartTime = performance.now() / 1000
 
-      await speakPhrase(
+      // Start camera + mic slightly before TTS ends (estimate 80% through)
+      const speakPromise = speakPhrase(
         `To confirm payment for this ${itemDescription}, please say: ${phrase}`
       )
+      const earlyStartPromise = new Promise((resolve) => 
+        setTimeout(resolve, 1500) // Start 1.5s into speech (rough estimate)
+      )
+      
+      await Promise.all([speakPromise, earlyStartPromise])
 
       const promptEndTime = performance.now() / 1000
       setStatus('Please say the confirmation phrase now.')
       setIsSpeaking(true)
 
-      // Start capture immediately after prompt ends
+      // Wait for speech onset, then capture
       // Use Web Audio timestamps for precise timing
       const captureStartTime = performance.now() / 1000
 

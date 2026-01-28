@@ -35,6 +35,9 @@ class Settings(BaseSettings):
     # Storage
     identity_storage_path: Path = Path("./storage/identities")
     
+    # ASR (Whisper)
+    whisper_model_name: str = "base"  # Options: tiny, base, small, medium, large
+    
     # Logging
     log_level: str = "INFO"
     

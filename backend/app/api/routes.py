@@ -38,30 +38,54 @@ async def enroll(request: EnrollmentRequest):
         
         validation_errors = []
         
-        if not request.video_data or len(request.video_data.strip()) == 0:
-            error_msg = "Video data is required and cannot be empty"
-            logger.error(f"VALIDATION ERROR: {error_msg}")
-            validation_errors.append(error_msg)
-        
-        if not request.audio_data or len(request.audio_data.strip()) == 0:
-            error_msg = "Audio data is required and cannot be empty"
-            logger.error(f"VALIDATION ERROR: {error_msg}")
-            validation_errors.append(error_msg)
-        
-        if not request.phrase_texts or len(request.phrase_texts) == 0:
-            error_msg = "At least one phrase text is required"
-            logger.error(f"VALIDATION ERROR: {error_msg}")
-            validation_errors.append(error_msg)
-        
+        # Check user_id
         if not request.user_id or len(request.user_id.strip()) == 0:
             error_msg = "User ID is required"
             logger.error(f"VALIDATION ERROR: {error_msg}")
             validation_errors.append(error_msg)
         
-        if request.capture_end_time <= request.capture_start_time:
-            error_msg = f"Invalid timestamps: capture_end_time ({request.capture_end_time}) must be greater than capture_start_time ({request.capture_start_time})"
-            logger.error(f"VALIDATION ERROR: {error_msg}")
-            validation_errors.append(error_msg)
+        # Validate guided mode or legacy mode
+        if request.is_guided_mode():
+            # Guided mode validation
+            if not request.face_captures or len(request.face_captures) != 3:
+                error_msg = "Guided mode requires exactly 3 face captures (frontal, right, left)"
+                logger.error(f"VALIDATION ERROR: {error_msg}")
+                validation_errors.append(error_msg)
+            
+            if not request.phrase_captures or len(request.phrase_captures) != 3:
+                error_msg = "Guided mode requires exactly 3 phrase captures"
+                logger.error(f"VALIDATION ERROR: {error_msg}")
+                validation_errors.append(error_msg)
+            
+            # Validate face captures
+            expected_poses = {'frontal', 'right', 'left'}
+            actual_poses = {cap.pose_type for cap in request.face_captures}
+            if actual_poses != expected_poses:
+                error_msg = f"Face captures must have poses: {expected_poses}, got: {actual_poses}"
+                logger.error(f"VALIDATION ERROR: {error_msg}")
+                validation_errors.append(error_msg)
+        else:
+            # Legacy mode validation
+            if not request.video_data or len(request.video_data.strip()) == 0:
+                error_msg = "Video data is required in legacy mode"
+                logger.error(f"VALIDATION ERROR: {error_msg}")
+                validation_errors.append(error_msg)
+            
+            if not request.audio_data or len(request.audio_data.strip()) == 0:
+                error_msg = "Audio data is required in legacy mode"
+                logger.error(f"VALIDATION ERROR: {error_msg}")
+                validation_errors.append(error_msg)
+            
+            if not request.phrase_texts or len(request.phrase_texts) == 0:
+                error_msg = "At least one phrase text is required in legacy mode"
+                logger.error(f"VALIDATION ERROR: {error_msg}")
+                validation_errors.append(error_msg)
+            
+            if request.prompt_end_time is not None and request.capture_start_time is not None and request.capture_end_time is not None:
+                if request.capture_end_time <= request.capture_start_time:
+                    error_msg = f"Invalid timestamps: capture_end_time ({request.capture_end_time}) must be greater than capture_start_time ({request.capture_start_time})"
+                    logger.error(f"VALIDATION ERROR: {error_msg}")
+                    validation_errors.append(error_msg)
         
         if validation_errors:
             error_detail = "; ".join(validation_errors)
@@ -94,20 +118,33 @@ async def enroll(request: EnrollmentRequest):
         logger.info("-" * 80)
         logger.info("STEP 2: CALLING ENROLLMENT ENGINE")
         logger.info("-" * 80)
-        logger.info("Passing data to enrollment engine...")
-        logger.info(f"  - Video data: {len(request.video_data)} chars")
-        logger.info(f"  - Audio data: {len(request.audio_data)} chars")
-        logger.info(f"  - Phrases: {request.phrase_texts}")
-        logger.info(f"  - Timestamps: prompt_end={request.prompt_end_time:.3f}, capture_start={request.capture_start_time:.3f}, capture_end={request.capture_end_time:.3f}")
         
-        identity, error = await enrollment_engine.enroll(
-            video_data=request.video_data,
-            audio_data=request.audio_data,
-            phrase_texts=request.phrase_texts,
-            prompt_end_time=request.prompt_end_time,
-            capture_start_time=request.capture_start_time,
-            capture_end_time=request.capture_end_time
-        )
+        # Check if guided mode
+        if request.is_guided_mode():
+            logger.info("Using GUIDED MODE enrollment")
+            logger.info(f"  - Face captures: {len(request.face_captures)}")
+            logger.info(f"  - Phrase captures: {len(request.phrase_captures)}")
+            
+            identity, error = await enrollment_engine.enroll(
+                face_captures=request.face_captures,
+                phrase_captures=request.phrase_captures
+            )
+        else:
+            logger.info("Using LEGACY MODE enrollment")
+            logger.info("Passing data to enrollment engine...")
+            logger.info(f"  - Video data: {len(request.video_data)} chars")
+            logger.info(f"  - Audio data: {len(request.audio_data)} chars")
+            logger.info(f"  - Phrases: {request.phrase_texts}")
+            logger.info(f"  - Timestamps: prompt_end={request.prompt_end_time:.3f}, capture_start={request.capture_start_time:.3f}, capture_end={request.capture_end_time:.3f}")
+            
+            identity, error = await enrollment_engine.enroll(
+                video_data=request.video_data,
+                audio_data=request.audio_data,
+                phrase_texts=request.phrase_texts,
+                prompt_end_time=request.prompt_end_time,
+                capture_start_time=request.capture_start_time,
+                capture_end_time=request.capture_end_time
+            )
         
         if identity is None:
             error_msg = error or "Enrollment failed"
@@ -254,6 +291,7 @@ async def verify_payment(request: PaymentRequest):
             identity=identity,
             video_data=request.video_data or "",
             audio_data=request.audio_data or "",
+            phrase_text=request.phrase_text,
             prompt_end_time=request.prompt_end_time,
             capture_start_time=request.capture_start_time,
             capture_end_time=request.capture_end_time
