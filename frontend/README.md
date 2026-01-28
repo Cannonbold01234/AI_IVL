@@ -10,11 +10,13 @@ npm install
 
 ## Configuration
 
-Copy `.env.local.example` to `.env.local`:
+Create a `.env.local` file in the frontend directory:
 
 ```env
 NEXT_PUBLIC_API_URL=http://localhost:8000
 ```
+
+**Note**: `.env.local` files are excluded from git via `.gitignore` for security.
 
 ## Running
 

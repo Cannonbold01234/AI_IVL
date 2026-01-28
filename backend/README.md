@@ -12,14 +12,30 @@ pip install -r requirements.txt
 
 ## Configuration
 
-Copy `.env.example` to `.env` and configure:
+Create a `.env` file in the backend directory and configure:
 
 ```env
 HOST=0.0.0.0
 PORT=8000
 IDENTITY_EXPIRY_DAYS=30
 MAX_PAYMENT_AMOUNT=100000
+IDENTITY_SCORE_APPROVE=0.95
+IDENTITY_SCORE_RETRY_MIN=0.90
+IDENTITY_SCORE_RETRY_MAX=0.95
 ```
+
+## Model Setup
+
+**Important**: Model files are excluded from git. You must download them separately:
+
+1. **ECAPA-TDNN model** (required): Download and place at `backend/models/ecapa_tdnn.onnx`
+   - See `MODELS.md` for download instructions
+   
+2. **MediaPipe Face Landmarker** (auto-downloads): Will download automatically on first use to `backend/models/face_landmarker.task`
+
+3. **InsightFace models** (auto-downloads): Will download automatically on first use to `~/.insightface/models/`
+
+See `MODELS.md` for detailed model setup instructions.
 
 ## Running
 
@@ -101,13 +117,13 @@ Verify identity and process payment.
 
 ### Extractors
 
-- **FaceExtractor**: Extracts face embeddings using face_recognition
-- **VoiceExtractor**: Extracts speaker embeddings using librosa MFCC
-- **CrossModalExtractor**: Extracts lip-audio and jaw-audio consistency
+- **FaceExtractor**: Extracts face embeddings using InsightFace (ArcFace)
+- **VoiceExtractor**: Extracts speaker embeddings using ECAPA-TDNN (ONNX Runtime)
+- **CrossModalExtractor**: Extracts lip-audio and jaw-audio consistency using MediaPipe Face Mesh
 
 ### Storage
 
-Identity states are stored as JSON files in `./storage/identities/`.
+Identity states are stored as JSON files in `./storage/identities/`. This directory is excluded from git via `.gitignore`.
 
 ## External API Integration
 

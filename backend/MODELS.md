@@ -2,6 +2,8 @@
 
 This guide explains how to set up the required models for the biometric identity system.
 
+**Note**: Model files (`.onnx`, `.task`) are excluded from git via `.gitignore` due to their size. You must download them separately as described below.
+
 ## Face Embedding: InsightFace (ArcFace)
 
 ### Installation
@@ -32,43 +34,64 @@ extractor = FaceExtractor(model_name='buffalo_l')  # or 'buffalo_s' for speed
 
 ## Voice Embedding: ECAPA-TDNN (ONNX Runtime)
 
-### Download Model
+### Installation
 
-ECAPA-TDNN ONNX models need to be downloaded manually. Here are options:
+ECAPA-TDNN is a state-of-the-art speaker recognition model. The ONNX model must be downloaded manually.
 
-1. **Pre-trained ECAPA-TDNN ONNX Model**:
-   - Download from: https://huggingface.co/speechbrain/spkrec-ecapa-voxceleb
-   - Convert to ONNX format if needed
-   - Place in `backend/models/ecapa_tdnn.onnx`
+```bash
+pip install onnxruntime librosa
+```
 
-2. **Alternative Sources**:
-   - SpeechBrain models: https://huggingface.co/speechbrain
-   - ONNX Model Zoo: https://github.com/onnx/models
+### Model Download
+
+The ECAPA-TDNN ONNX model must be downloaded and placed in `backend/models/ecapa_tdnn.onnx`:
+
+```bash
+cd backend
+python download_ecapa_model.py
+```
+
+This will download the pre-trained ECAPA-TDNN512 model from Wespeaker (HuggingFace) and save it as `backend/models/ecapa_tdnn.onnx`.
 
 ### Model Requirements
 
 - Input: Audio waveform, sample rate 16000 Hz, mono
-- Input shape: (batch_size, sequence_length)
-- Output: Speaker embedding (typically 192-dim)
-- Format: ONNX 1.x compatible
+- Output: Speaker embedding (192-dim for ECAPA-TDNN512)
+- Format: ONNX model (~25MB)
+- Framework: ONNX Runtime (CPU-optimized)
 
 ### Setup Steps
 
-1. Create models directory:
+1. Install dependencies:
 ```bash
-mkdir -p backend/models
+pip install onnxruntime librosa
 ```
 
-2. Download ECAPA-TDNN ONNX model and place it as:
+2. Download the ECAPA-TDNN model:
+```bash
+cd backend
+python download_ecapa_model.py
 ```
-backend/models/ecapa_tdnn.onnx
+
+3. Verify the model is in place:
+```bash
+ls backend/models/ecapa_tdnn.onnx
 ```
 
-3. The system will automatically detect and use the model.
+### How It Works
 
-### Required Model
+The system uses ECAPA-TDNN for speaker embedding extraction:
+- Audio is preprocessed (normalized, resampled to 16kHz, mono)
+- The ONNX model processes the audio waveform
+- The model outputs a speaker embedding vector (192-dim)
+- Embeddings are L2-normalized for cosine similarity computation
 
-**The ECAPA-TDNN model is required** - the system will fail to start if the model is not found. There is no fallback mechanism. Ensure the model is properly downloaded and placed in the correct location before running the system.
+### Performance Notes
+
+- **Model size**: ~25MB ONNX model
+- **Inference**: CPU-optimized via ONNX Runtime, very fast
+- **Accuracy**: State-of-the-art speaker recognition performance (trained on VoxCeleb2)
+- **Embedding dimension**: 192-dim (compact and efficient)
 
 ## Lip and Jaw Landmarks: MediaPipe
 
@@ -122,7 +145,7 @@ print(f"Voice embedding shape: {embedding.shape}")
 ## Performance Notes
 
 - **InsightFace**: First run downloads model (~100MB), subsequent runs are fast
-- **ECAPA-TDNN**: ONNX Runtime with CPU provider is optimized for CPU inference
+- **ECAPA-TDNN**: ONNX model (~25MB), CPU-optimized inference via ONNX Runtime
 - **MediaPipe**: Face mesh model is lightweight and fast
 - **librosa**: CPU-efficient feature extraction
 
@@ -135,9 +158,11 @@ print(f"Voice embedding shape: {embedding.shape}")
 
 ### ECAPA-TDNN Issues
 
-- **Model not found**: Place model in `backend/models/ecapa_tdnn.onnx`
-- **ONNX Runtime error**: Ensure `onnxruntime` is installed: `pip install onnxruntime`
-- **Shape mismatch**: Ensure audio is 16000 Hz sample rate, mono channel
+- **Model not found**: Run `python backend/download_ecapa_model.py` to download the model
+- **Import error**: Ensure `onnxruntime` and `librosa` are installed: `pip install onnxruntime librosa`
+- **ONNX Runtime errors**: Ensure `onnxruntime>=1.20.0` is installed
+- **Model loading fails**: Verify the model file exists at `backend/models/ecapa_tdnn.onnx` and is valid
+- **Audio format**: Ensure audio is 16000 Hz sample rate, mono channel
 
 ### MediaPipe Issues
 

@@ -41,13 +41,14 @@ python -m venv venv
 source venv/bin/activate  # On Windows: venv\Scripts\activate
 pip install -r requirements.txt
 
-# Create .env file (copy from .env.example)
-cp .env.example .env
+# Create .env file (see backend/README.md for configuration options)
+# .env files are excluded from git for security
 
 # Download ECAPA-TDNN model for voice embeddings (REQUIRED)
 # See backend/MODELS.md for details
 mkdir -p models
 # Place ecapa_tdnn.onnx in models/ directory
+# Note: Model files are gitignored - download them separately
 
 # Run server
 python -m app.main
@@ -63,8 +64,8 @@ The backend will start on `http://localhost:8000`
 cd frontend
 npm install
 
-# Create .env.local file
-cp .env.local.example .env.local
+# Create .env.local file (see frontend/README.md for configuration)
+# .env.local files are excluded from git for security
 
 # Run development server
 npm run dev
@@ -133,10 +134,12 @@ IdentityScore =
 
 ## Models Used
 
-- **Face Embeddings**: InsightFace (ArcFace) - automatically downloads on first use
-- **Voice Embeddings**: ECAPA-TDNN (ONNX Runtime) - **required**, must be downloaded and placed in backend/models/ecapa_tdnn.onnx
-- **Lip/Jaw Landmarks**: MediaPipe Face Mesh - automatically downloads on first use
+- **Face Embeddings**: InsightFace (ArcFace) - automatically downloads on first use to `~/.insightface/models/`
+- **Voice Embeddings**: ECAPA-TDNN (ONNX Runtime) - **required**, must be downloaded and placed in `backend/models/ecapa_tdnn.onnx`
+- **Lip/Jaw Landmarks**: MediaPipe Face Mesh - automatically downloads on first use to `backend/models/face_landmarker.task`
 - **Audio Energy**: librosa (always available)
+
+**Note**: Model files (`.onnx`, `.task`) are excluded from git via `.gitignore` due to their size. Download them separately following the instructions in `backend/MODELS.md`.
 
 See `backend/MODELS.md` for detailed model setup instructions.
 

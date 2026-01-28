@@ -1,14 +1,58 @@
+# Python
 __pycache__/
-*.pyc
-*.pyo
-*.pyd
+*.py[cod]
+*$py.class
+*.so
 .Python
 venv/
 env/
+ENV/
 .venv
 *.egg-info/
 dist/
 build/
+*.egg
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+*.pyc
+*.pyo
+*.pyd
+
+# Environment
 .env
+.env.local
+.env.*.local
+
+# Storage
 storage/
+identities/
+
+# Models (large binary files - download separately)
+models/*.onnx
+models/*.task
+models/.cache/
+!models/.gitignore
+
+# Logs
 *.log
+logs/
+
+# Temporary files
+*.tmp
+*.temp
+*.bak
+*.backup
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+Desktop.ini
