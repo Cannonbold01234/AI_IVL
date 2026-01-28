@@ -9,6 +9,7 @@ import {
   captureAudioWithTimestamps,
   blobToBase64,
   createAudioWaveform,
+  combineAudioBlobs,
 } from '@/lib/mediaCapture'
 
 interface EnrollmentFlowProps {
@@ -121,9 +122,32 @@ export default function EnrollmentFlow({ userId }: EnrollmentFlowProps) {
 
       setStatus('Processing enrollment data...')
 
-      // Combine video chunks (simplified - in production, use proper video concatenation)
-      const combinedVideoBlob = videoChunks[0] // Use first chunk for now
-      const combinedAudioBlob = audioChunks[0] // Use first chunk for now
+      // Validate audio chunks
+      const validAudioChunks = audioChunks.filter(chunk => chunk && chunk.size > 0)
+      if (validAudioChunks.length === 0) {
+        setStatus('Error: No audio data captured. Please check your microphone and try again.')
+        setIsCapturing(false)
+        return
+      }
+      
+      if (validAudioChunks.length < ENROLLMENT_PHRASES.length) {
+        console.warn(`Only captured ${validAudioChunks.length} out of ${ENROLLMENT_PHRASES.length} audio chunks`)
+      }
+
+      // Combine audio chunks properly
+      let combinedAudioBlob: Blob
+      try {
+        combinedAudioBlob = await combineAudioBlobs(validAudioChunks)
+      } catch (error: any) {
+        console.error('Error combining audio chunks:', error)
+        setStatus(`Error processing audio: ${error?.message || error || 'Unknown error'}`)
+        setIsCapturing(false)
+        return
+      }
+
+      // For video, use the first chunk (or combine if needed)
+      // In production, you'd want to properly concatenate video chunks
+      const combinedVideoBlob = videoChunks[0]
 
       // Convert to base64
       const videoData = await blobToBase64(combinedVideoBlob)
@@ -152,9 +176,22 @@ export default function EnrollmentFlow({ userId }: EnrollmentFlowProps) {
         setStatus(`Enrollment failed: ${result.message}`)
         setIsCapturing(false)
       }
-    } catch (error) {
-      setStatus(`Enrollment error: ${error}`)
+    } catch (error: any) {
+      // Extract error message from Axios error response
+      let errorMessage = 'Unknown error occurred'
+      if (error.response) {
+        // Server responded with error status
+        errorMessage = error.response.data?.detail || error.response.data?.message || error.response.statusText || `Server error: ${error.response.status}`
+      } else if (error.request) {
+        // Request was made but no response received
+        errorMessage = 'No response from server. Please check if the backend is running.'
+      } else {
+        // Something else happened
+        errorMessage = error.message || String(error)
+      }
+      setStatus(`Enrollment error: ${errorMessage}`)
       setIsCapturing(false)
+      console.error('Enrollment error details:', error)
     }
   }
 

@@ -134,27 +134,33 @@ class VoiceExtractor:
             Speaker embedding vector or None if extraction fails
         """
         try:
-            logger.debug(
-                f"Extracting voice embedding from audio "
+            duration = len(audio_data) / self.sample_rate
+            logger.info(
+                f"[VOICE EXTRACTOR] Extracting voice embedding from audio "
                 f"(length: {len(audio_data)} samples, "
-                f"duration: {len(audio_data)/self.sample_rate:.2f}s)"
+                f"duration: {duration:.2f}s)"
             )
             
             # Preprocess audio
+            logger.info(f"[VOICE EXTRACTOR] Preprocessing audio...")
             processed_audio = self._preprocess_audio(audio_data)
+            logger.info(f"[VOICE EXTRACTOR] Audio preprocessed: {len(processed_audio)} samples")
             
             # Extract using ECAPA-TDNN
+            logger.info(f"[VOICE EXTRACTOR] Running ECAPA-TDNN inference...")
             embedding = self._extract_ecapa_embedding(processed_audio)
             
             if embedding is not None:
-                logger.debug(f"Voice embedding extracted successfully (dim: {len(embedding)})")
+                logger.info(f"[VOICE EXTRACTOR] Voice embedding extracted successfully (dim: {len(embedding)})")
             else:
-                logger.warning("Voice embedding extraction returned None")
+                logger.error("[VOICE EXTRACTOR] Voice embedding extraction returned None from ECAPA-TDNN")
             
             return embedding
                 
         except Exception as e:
-            logger.error(f"ECAPA-TDNN voice extraction error: {e}", exc_info=True)
+            logger.error(f"[VOICE EXTRACTOR] ECAPA-TDNN voice extraction error: {e}", exc_info=True)
+            import traceback
+            logger.error(f"[VOICE EXTRACTOR] Full traceback: {traceback.format_exc()}")
             return None
     
     def _extract_ecapa_embedding(self, audio_data: np.ndarray) -> Optional[np.ndarray]:
@@ -182,23 +188,73 @@ class VoiceExtractor:
                 # Truncate
                 audio_data = audio_data[:max_length]
             
-            # Prepare input: add batch dimension
-            # ECAPA-TDNN ONNX models typically expect (batch, time) or (batch, 1, time)
+            # Convert audio waveform to mel-spectrogram features
+            # ECAPA-TDNN expects mel-spectrogram with 80 mel-frequency bins
+            # Parameters: 25ms window, 10ms hop, 80 mel bins
+            n_fft = 512  # FFT window size (32ms at 16kHz)
+            hop_length = 160  # 10ms hop at 16kHz
+            n_mels = 80  # Number of mel-frequency bins
+            
+            logger.debug(f"[VOICE EXTRACTOR] Computing mel-spectrogram: audio_length={len(audio_data)}, n_mels={n_mels}")
+            
+            # Compute mel-spectrogram
+            mel_spec = librosa.feature.melspectrogram(
+                y=audio_data,
+                sr=16000,
+                n_fft=n_fft,
+                hop_length=hop_length,
+                n_mels=n_mels,
+                fmin=0,
+                fmax=8000  # Nyquist frequency for 16kHz
+            )
+            
+            # mel_spec shape is (n_mels, time_frames) = (80, time_frames)
+            logger.debug(f"[VOICE EXTRACTOR] Mel-spectrogram shape: {mel_spec.shape}")
+            
+            # Convert to log scale (dB)
+            mel_spec_db = librosa.power_to_db(mel_spec, ref=np.max)
+            
+            # Normalize to [-1, 1] range
+            mel_spec_norm = (mel_spec_db - mel_spec_db.min()) / (mel_spec_db.max() - mel_spec_db.min() + 1e-8)
+            mel_spec_norm = mel_spec_norm * 2.0 - 1.0  # Scale to [-1, 1]
+            
             # Check input shape to determine format
             input_shape = self.input_shape
+            logger.debug(f"[VOICE EXTRACTOR] Model input shape: {input_shape}, input name: {self.input_name}")
             
-            if len(input_shape) == 2:  # (batch, time)
-                audio_input = audio_data[np.newaxis, :]  # Add batch dimension
-            elif len(input_shape) == 3:  # (batch, channels, time)
-                audio_input = audio_data[np.newaxis, np.newaxis, :]  # Add batch and channel dimensions
+            # The model expects "feats" input with shape (batch, time, 80) or (batch, 80, time)
+            # Based on error: index 2 Got: 8000 Expected: 80, the shape is likely (batch, time, 80)
+            # mel_spec_norm is (80, time_frames), we need to transpose to (time_frames, 80)
+            mel_spec_transposed = mel_spec_norm.T  # (time_frames, 80)
+            
+            if len(input_shape) == 3:
+                # Check which dimension has 80 (features)
+                # input_shape[0] is batch (usually None or -1 for variable)
+                # input_shape[1] and input_shape[2] are time and features
+                if input_shape[1] == 80:  # (batch, 80, time)
+                    mel_input = mel_spec_norm[np.newaxis, :, :]  # (batch, 80, time)
+                elif input_shape[2] == 80:  # (batch, time, 80)
+                    mel_input = mel_spec_transposed[np.newaxis, :, :]  # (batch, time, 80)
+                else:
+                    # Try to infer from variable dimensions
+                    # If one dimension is None/-1 and the other is 80, use that
+                    if (input_shape[1] is None or input_shape[1] == -1) and input_shape[2] == 80:
+                        mel_input = mel_spec_transposed[np.newaxis, :, :]  # (batch, time, 80)
+                    elif input_shape[1] == 80 and (input_shape[2] is None or input_shape[2] == -1):
+                        mel_input = mel_spec_norm[np.newaxis, :, :]  # (batch, 80, time)
+                    else:
+                        # Default: assume (batch, time, 80)
+                        mel_input = mel_spec_transposed[np.newaxis, :, :]
             else:
-                # Default: assume (batch, time)
-                audio_input = audio_data[np.newaxis, :]
+                # Default: assume (batch, time, 80)
+                mel_input = mel_spec_transposed[np.newaxis, :, :]
+            
+            logger.debug(f"[VOICE EXTRACTOR] Prepared input shape: {mel_input.shape}")
             
             # Run inference
             outputs = self.session.run(
                 None,
-                {self.input_name: audio_input.astype(np.float32)}
+                {self.input_name: mel_input.astype(np.float32)}
             )
             
             # Get embedding from output
@@ -242,27 +298,35 @@ class VoiceExtractor:
             List of voice embeddings
         """
         logger.info(
-            f"Extracting voice embeddings from {len(audio_segments)} audio segments "
+            f"[VOICE EXTRACTOR] Extracting voice embeddings from {len(audio_segments)} audio segments "
             f"(max_count: {max_count})"
         )
         embeddings = []
         
         for idx, segment in enumerate(audio_segments[:max_count]):
-            logger.debug(
-                f"Processing audio segment {idx+1}/{min(len(audio_segments), max_count)} "
-                f"(length: {len(segment)} samples)"
+            duration = len(segment) / self.sample_rate
+            logger.info(
+                f"[VOICE EXTRACTOR] Processing audio segment {idx+1}/{min(len(audio_segments), max_count)} "
+                f"(length: {len(segment)} samples, duration: {duration:.2f}s)"
             )
             embedding = self.extract_embedding(segment)
             if embedding is not None:
                 embeddings.append(embedding)
-                logger.debug(f"Segment {idx+1}: Voice embedding extracted successfully")
+                logger.info(f"[VOICE EXTRACTOR] Segment {idx+1}: Voice embedding extracted successfully (dim: {len(embedding)})")
             else:
-                logger.warning(f"Segment {idx+1}: Voice embedding extraction failed")
+                logger.error(
+                    f"[VOICE EXTRACTOR] Segment {idx+1}: Voice embedding extraction FAILED - "
+                    f"segment length: {len(segment)} samples ({duration:.2f}s)"
+                )
         
         logger.info(
-            f"Voice extraction complete: "
+            f"[VOICE EXTRACTOR] Voice extraction complete: "
             f"{len(embeddings)}/{min(len(audio_segments), max_count)} embeddings extracted"
         )
+        if len(embeddings) == 0:
+            logger.error(
+                f"[VOICE EXTRACTOR] CRITICAL: No voice embeddings extracted from {len(audio_segments)} segments!"
+            )
         return embeddings
     
     def compute_similarity(self, embedding1: np.ndarray, embedding2: np.ndarray) -> float:

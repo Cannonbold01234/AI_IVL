@@ -1,6 +1,8 @@
 import axios from 'axios'
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'
+// Use relative URL so Next.js rewrites can proxy to backend
+// Backend runs on port 8001, but appears as /api on port 8000 via Next.js proxy
+const API_URL = process.env.NEXT_PUBLIC_API_URL || ''
 
 const api = axios.create({
   baseURL: `${API_URL}/api`,

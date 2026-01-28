@@ -170,6 +170,144 @@ export function blobToBase64(blob: Blob): Promise<string> {
   })
 }
 
+/**
+ * Combine multiple audio blobs into a single audio blob.
+ * Uses Web Audio API to decode, concatenate, and re-encode audio.
+ */
+export async function combineAudioBlobs(blobs: Blob[]): Promise<Blob> {
+  if (blobs.length === 0) {
+    throw new Error('No audio blobs to combine')
+  }
+  
+  // Filter out empty blobs
+  const validBlobs = blobs.filter(blob => blob.size > 0)
+  if (validBlobs.length === 0) {
+    throw new Error('All audio blobs are empty')
+  }
+  
+  if (validBlobs.length === 1) {
+    return validBlobs[0]
+  }
+
+  const audioContext = new (window.AudioContext ||
+    (window as any).webkitAudioContext)()
+
+  try {
+    // Decode all audio blobs to AudioBuffers
+    const audioBuffers: AudioBuffer[] = []
+    for (let i = 0; i < validBlobs.length; i++) {
+      const blob = validBlobs[i]
+      try {
+        const arrayBuffer = await blob.arrayBuffer()
+        if (arrayBuffer.byteLength === 0) {
+          console.warn(`Audio blob ${i + 1} is empty, skipping`)
+          continue
+        }
+        const audioBuffer = await audioContext.decodeAudioData(arrayBuffer)
+        if (audioBuffer.length === 0) {
+          console.warn(`Audio blob ${i + 1} decoded to empty buffer, skipping`)
+          continue
+        }
+        audioBuffers.push(audioBuffer)
+      } catch (error) {
+        console.error(`Error decoding audio blob ${i + 1}:`, error)
+        // Try to continue with other blobs
+        continue
+      }
+    }
+    
+    if (audioBuffers.length === 0) {
+      throw new Error('Failed to decode any audio blobs. Please check your microphone and try again.')
+    }
+
+    // Calculate total length
+    const sampleRate = audioBuffers[0].sampleRate
+    const numberOfChannels = audioBuffers[0].numberOfChannels
+    let totalLength = 0
+    for (const buffer of audioBuffers) {
+      totalLength += buffer.length
+      // Add a small silence gap between phrases (0.1 seconds)
+      totalLength += Math.floor(sampleRate * 0.1)
+    }
+
+    // Create combined buffer
+    const combinedBuffer = audioContext.createBuffer(
+      numberOfChannels,
+      totalLength,
+      sampleRate
+    )
+
+    // Copy audio data into combined buffer
+    let offset = 0
+    for (const buffer of audioBuffers) {
+      for (let channel = 0; channel < numberOfChannels; channel++) {
+        const channelData = combinedBuffer.getChannelData(channel)
+        const sourceData = buffer.getChannelData(channel)
+        channelData.set(sourceData, offset)
+      }
+      offset += buffer.length
+      // Add silence gap
+      offset += Math.floor(sampleRate * 0.1)
+    }
+
+    // Convert AudioBuffer back to WAV blob
+    const wav = audioBufferToWav(combinedBuffer)
+    return new Blob([wav], { type: 'audio/wav' })
+  } finally {
+    audioContext.close()
+  }
+}
+
+/**
+ * Convert AudioBuffer to WAV format.
+ */
+function audioBufferToWav(buffer: AudioBuffer): ArrayBuffer {
+  const length = buffer.length
+  const numberOfChannels = buffer.numberOfChannels
+  const sampleRate = buffer.sampleRate
+  const bytesPerSample = 2 // 16-bit
+  const blockAlign = numberOfChannels * bytesPerSample
+  const byteRate = sampleRate * blockAlign
+  const dataSize = length * blockAlign
+  const bufferSize = 44 + dataSize
+
+  const arrayBuffer = new ArrayBuffer(bufferSize)
+  const view = new DataView(arrayBuffer)
+
+  // WAV header
+  const writeString = (offset: number, string: string) => {
+    for (let i = 0; i < string.length; i++) {
+      view.setUint8(offset + i, string.charCodeAt(i))
+    }
+  }
+
+  writeString(0, 'RIFF')
+  view.setUint32(4, bufferSize - 8, true)
+  writeString(8, 'WAVE')
+  writeString(12, 'fmt ')
+  view.setUint32(16, 16, true) // fmt chunk size
+  view.setUint16(20, 1, true) // audio format (1 = PCM)
+  view.setUint16(22, numberOfChannels, true)
+  view.setUint32(24, sampleRate, true)
+  view.setUint32(28, byteRate, true)
+  view.setUint16(32, blockAlign, true)
+  view.setUint16(34, 16, true) // bits per sample
+  writeString(36, 'data')
+  view.setUint32(40, dataSize, true)
+
+  // Write audio data
+  let offset = 44
+  for (let i = 0; i < length; i++) {
+    for (let channel = 0; channel < numberOfChannels; channel++) {
+      const sample = Math.max(-1, Math.min(1, buffer.getChannelData(channel)[i]))
+      view.setInt16(offset, sample * 0x7fff, true)
+      offset += 2
+    }
+  }
+
+  return arrayBuffer
+}
+
 export function createAudioWaveform(
   audioContext: AudioContext,
   stream: MediaStream,

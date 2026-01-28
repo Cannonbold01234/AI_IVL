@@ -15,7 +15,7 @@ class Settings(BaseSettings):
     
     # Server
     host: str = "0.0.0.0"
-    port: int = 8000
+    port: int = 8001  # Backend runs on 8001, proxied through Next.js on 8000
     
     # Identity
     identity_expiry_days: int = 30
