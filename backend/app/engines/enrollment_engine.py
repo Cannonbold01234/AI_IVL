@@ -1,13 +1,12 @@
 """Enrollment Engine - Creates trusted short-term IdentityState."""
 import numpy as np
-import cv2
-import base64
 from typing import List, Tuple, Optional
 from datetime import datetime, timedelta
 import logging
 
 from app.models.identity import IdentityState
 from app.extractors import FaceExtractor, VoiceExtractor, CrossModalExtractor
+from app.utils.media_decoder import MediaDecoder
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -60,109 +59,7 @@ class EnrollmentEngine:
         self.cross_modal_extractor = CrossModalExtractor()
         self.anti_spoof_checker = AntiSpoofChecker()
         self.deepfake_checker = DeepfakeChecker()
-    
-    def decode_video(self, video_data: str) -> List[np.ndarray]:
-        """Decode base64 video data to frames.
-        
-        Args:
-            video_data: Base64 encoded video
-            
-        Returns:
-            List of BGR frames
-        """
-        logger.info("  [VIDEO DECODE] Starting video decoding")
-        try:
-            # Decode base64
-            logger.info(f"  [VIDEO DECODE] Base64 data length: {len(video_data)} characters")
-            video_bytes = base64.b64decode(video_data)
-            logger.info(f"  [VIDEO DECODE] Decoded to {len(video_bytes)} bytes")
-            
-            # Write to temporary file and read with OpenCV
-            import tempfile
-            import os
-            
-            with tempfile.NamedTemporaryFile(delete=False, suffix='.webm') as tmp_file:
-                tmp_file.write(video_bytes)
-                tmp_path = tmp_file.name
-            
-            logger.info(f"  [VIDEO DECODE] Written to temporary file: {tmp_path}")
-            
-            # Read video
-            logger.info("  [VIDEO DECODE] Opening video file with OpenCV")
-            cap = cv2.VideoCapture(tmp_path)
-            frames = []
-            frame_count = 0
-            
-            while cap.isOpened():
-                ret, frame = cap.read()
-                if not ret:
-                    break
-                frames.append(frame)
-                frame_count += 1
-                if frame_count % 10 == 0:
-                    logger.debug(f"  [VIDEO DECODE] Extracted {frame_count} frames so far...")
-            
-            cap.release()
-            os.unlink(tmp_path)
-            logger.info(f"  [VIDEO DECODE] Cleaned up temporary file")
-            
-            logger.info(f"  [VIDEO DECODE] ✓ Successfully decoded: {len(frames)} frames extracted")
-            if len(frames) > 0:
-                logger.info(f"  [VIDEO DECODE]   Frame dimensions: {frames[0].shape}")
-            return frames
-            
-        except Exception as e:
-            logger.error(f"  [VIDEO DECODE] ✗ Error: {e}", exc_info=True)
-            import traceback
-            logger.error(f"  [VIDEO DECODE] Traceback: {traceback.format_exc()}")
-            return []
-    
-    def decode_audio(self, audio_data: str, sample_rate: int = 16000) -> Optional[np.ndarray]:
-        """Decode base64 audio data to waveform.
-        
-        Args:
-            audio_data: Base64 encoded audio
-            sample_rate: Target sample rate
-            
-        Returns:
-            Audio waveform array
-        """
-        logger.info(f"  [AUDIO DECODE] Starting audio decoding (target sample rate: {sample_rate} Hz)")
-        try:
-            import librosa
-            import tempfile
-            import os
-            
-            # Decode base64
-            logger.info(f"  [AUDIO DECODE] Base64 data length: {len(audio_data)} characters")
-            audio_bytes = base64.b64decode(audio_data)
-            logger.info(f"  [AUDIO DECODE] Decoded to {len(audio_bytes)} bytes")
-            
-            # Write to temporary file
-            with tempfile.NamedTemporaryFile(delete=False, suffix='.wav') as tmp_file:
-                tmp_file.write(audio_bytes)
-                tmp_path = tmp_file.name
-            
-            logger.info(f"  [AUDIO DECODE] Written to temporary file: {tmp_path}")
-            
-            # Load audio
-            logger.info(f"  [AUDIO DECODE] Loading audio with librosa (target SR: {sample_rate} Hz)")
-            audio, original_sr = librosa.load(tmp_path, sr=sample_rate, mono=True)
-            
-            os.unlink(tmp_path)
-            logger.info(f"  [AUDIO DECODE] Cleaned up temporary file")
-            
-            duration = len(audio) / sample_rate
-            logger.info(f"  [AUDIO DECODE] ✓ Successfully decoded: {len(audio)} samples, duration: {duration:.2f}s")
-            logger.info(f"  [AUDIO DECODE]   Sample rate: {sample_rate} Hz")
-            logger.info(f"  [AUDIO DECODE]   Audio range: [{audio.min():.4f}, {audio.max():.4f}]")
-            return audio
-            
-        except Exception as e:
-            logger.error(f"  [AUDIO DECODE] ✗ Error: {e}", exc_info=True)
-            import traceback
-            logger.error(f"  [AUDIO DECODE] Traceback: {traceback.format_exc()}")
-            return None
+        self.media_decoder = MediaDecoder()
     
     def split_audio_phrases(
         self, 
@@ -261,8 +158,8 @@ class EnrollmentEngine:
             logger.info("-" * 80)
             logger.info("ENROLLMENT ENGINE - STEP 1: DECODING MEDIA FILES")
             logger.info("-" * 80)
-            frames = self.decode_video(video_data)
-            audio_waveform = self.decode_audio(audio_data)
+            frames = self.media_decoder.decode_video(video_data)
+            audio_waveform = self.media_decoder.decode_audio(audio_data)
             
             if not frames:
                 logger.error("  ✗ FAILED: No frames extracted from video")

@@ -274,8 +274,8 @@ async def verify_payment(request: PaymentRequest):
         logger.info(f"  - Total score: {total_score:.4f}")
         logger.info(f"  - Face similarity: {score.face_similarity:.4f}")
         logger.info(f"  - Voice similarity: {score.voice_similarity:.4f}")
-        logger.info(f"  - Cross-modal score: {score.cross_modal_score:.4f}")
-        logger.info(f"  - Temporal score: {score.temporal_score:.4f}")
+        logger.info(f"  - Cross-modal score: {score.cross_modal_consistency:.4f}")
+        logger.info(f"  - Temporal score: {score.temporal_sanity:.4f}")
         
         # STEP 5: Decision logic
         logger.info("-" * 80)
@@ -287,10 +287,6 @@ async def verify_payment(request: PaymentRequest):
         
         if score.should_approve(settings.identity_score_approve):
             # Payment approved
-            if total_score >= settings.identity_score_approve and not score.should_retry():
-                logger.info("Updating identity (high-quality verification)")
-                await _update_identity_if_needed(request.user_id, identity, score)
-            
             logger.info("=" * 80)
             logger.info("PAYMENT APPROVED")
             logger.info("=" * 80)
@@ -358,18 +354,5 @@ async def verify_payment(request: PaymentRequest):
         )
 
 
-async def _update_identity_if_needed(
-    user_id: str,
-    identity: IdentityState,
-    score: IdentityScore
-):
-    """Update identity state if verification was successful and high-quality."""
-    # Only update if score is very high and no retries
-    # This is a simplified version - in production, you'd want more sophisticated logic
-    if score.total_score >= 0.97:
-        # Incremental update: add new embeddings to existing ones (keeping max 5)
-        # This would require re-extracting from the verification data
-        # For now, we'll skip the update to keep engines separate
-        pass
 
 

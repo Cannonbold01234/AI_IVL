@@ -1,16 +1,14 @@
 'use client'
 
-import { useState, useEffect, useRef } from 'react'
+import { useState } from 'react'
 import { enrollIdentity } from '@/lib/api'
 import {
-  getMediaStreams,
-  releaseMediaStreams,
   captureVideo,
   captureAudioWithTimestamps,
   blobToBase64,
-  createAudioWaveform,
   combineAudioBlobs,
 } from '@/lib/mediaCapture'
+import MediaCapture from './MediaCapture'
 
 interface EnrollmentFlowProps {
   userId: string
@@ -28,50 +26,11 @@ export default function EnrollmentFlow({ userId }: EnrollmentFlowProps) {
   const [currentPhraseIndex, setCurrentPhraseIndex] = useState(0)
   const [videoStream, setVideoStream] = useState<MediaStream | null>(null)
   const [audioStream, setAudioStream] = useState<MediaStream | null>(null)
-  const videoRef = useRef<HTMLVideoElement>(null)
-  const canvasRef = useRef<HTMLCanvasElement>(null)
-  const audioContextRef = useRef<AudioContext | null>(null)
-  const stopWaveformRef = useRef<(() => void) | null>(null)
 
-  useEffect(() => {
-    return () => {
-      releaseMediaStreams()
-      if (audioContextRef.current) {
-        audioContextRef.current.close()
-      }
-      if (stopWaveformRef.current) {
-        stopWaveformRef.current()
-      }
-    }
-  }, [])
-
-  const startCapture = async () => {
-    try {
-      setStatus('Initializing camera and microphone...')
-      const streams = await getMediaStreams()
-      setVideoStream(streams.videoStream)
-      setAudioStream(streams.audioStream)
-
-      if (videoRef.current) {
-        videoRef.current.srcObject = streams.videoStream
-      }
-
-      // Setup audio waveform visualization
-      if (canvasRef.current && streams.audioStream) {
-        const audioContext = new (window.AudioContext ||
-          (window as any).webkitAudioContext)()
-        audioContextRef.current = audioContext
-        stopWaveformRef.current = createAudioWaveform(
-          audioContext,
-          streams.audioStream,
-          canvasRef.current
-        )
-      }
-
-      setStatus('Ready. Click "Start Enrollment" to begin.')
-    } catch (error) {
-      setStatus(`Error accessing media: ${error}`)
-    }
+  const handleStreamsReady = (streams: { videoStream: MediaStream; audioStream: MediaStream }) => {
+    setVideoStream(streams.videoStream)
+    setAudioStream(streams.audioStream)
+    setStatus('Ready. Click "Start Enrollment" to begin.')
   }
 
   const performEnrollment = async () => {
@@ -202,49 +161,39 @@ export default function EnrollmentFlow({ userId }: EnrollmentFlowProps) {
         You will be asked to speak 3 phrases. This takes about 3-5 seconds.
       </p>
 
-      <div className="video-container">
-        <video ref={videoRef} autoPlay muted playsInline />
-      </div>
+      <MediaCapture onStreamsReady={handleStreamsReady}>
+        {videoStream && !isCapturing && (
+          <button onClick={performEnrollment}>Start Enrollment</button>
+        )}
 
-      <div className="waveform-container">
-        <canvas ref={canvasRef} style={{ width: '100%', height: '60px' }} />
-      </div>
+        {isCapturing && currentPhraseIndex >= 0 && (
+          <div className="prompt-text">
+            <strong>Say this phrase:</strong>
+            <br />
+            "{ENROLLMENT_PHRASES[currentPhraseIndex]}"
+          </div>
+        )}
 
-      {!videoStream && (
-        <button onClick={startCapture}>Initialize Camera & Microphone</button>
-      )}
+        {status && (
+          <div
+            className={`status ${
+              status.includes('successful') || status.includes('Ready')
+                ? 'success'
+                : status.includes('Error') || status.includes('failed')
+                ? 'error'
+                : 'info'
+            }`}
+          >
+            {status}
+          </div>
+        )}
 
-      {videoStream && !isCapturing && (
-        <button onClick={performEnrollment}>Start Enrollment</button>
-      )}
-
-      {isCapturing && currentPhraseIndex >= 0 && (
-        <div className="prompt-text">
-          <strong>Say this phrase:</strong>
-          <br />
-          "{ENROLLMENT_PHRASES[currentPhraseIndex]}"
-        </div>
-      )}
-
-      {status && (
-        <div
-          className={`status ${
-            status.includes('successful') || status.includes('Ready')
-              ? 'success'
-              : status.includes('Error') || status.includes('failed')
-              ? 'error'
-              : 'info'
-          }`}
-        >
-          {status}
-        </div>
-      )}
-
-      <ul className="phrase-list">
-        {ENROLLMENT_PHRASES.map((phrase, idx) => (
-          <li key={idx}>{phrase}</li>
-        ))}
-      </ul>
+        <ul className="phrase-list">
+          {ENROLLMENT_PHRASES.map((phrase, idx) => (
+            <li key={idx}>{phrase}</li>
+          ))}
+        </ul>
+      </MediaCapture>
     </div>
   )
 }

@@ -1,12 +1,14 @@
 """Verification Engine - Enforces identity."""
 import numpy as np
-import cv2
-import base64
 from typing import Tuple, Optional
+import logging
 
 from app.models.identity import IdentityState, IdentityScore
 from app.extractors import FaceExtractor, VoiceExtractor, CrossModalExtractor
+from app.utils.media_decoder import MediaDecoder
 from app.config import settings
+
+logger = logging.getLogger(__name__)
 
 
 class VerificationEngine:
@@ -16,58 +18,7 @@ class VerificationEngine:
         self.face_extractor = FaceExtractor()
         self.voice_extractor = VoiceExtractor()
         self.cross_modal_extractor = CrossModalExtractor()
-    
-    def decode_video(self, video_data: str) -> list:
-        """Decode base64 video data to frames."""
-        try:
-            video_bytes = base64.b64decode(video_data)
-            
-            import tempfile
-            import os
-            
-            with tempfile.NamedTemporaryFile(delete=False, suffix='.webm') as tmp_file:
-                tmp_file.write(video_bytes)
-                tmp_path = tmp_file.name
-            
-            cap = cv2.VideoCapture(tmp_path)
-            frames = []
-            
-            while cap.isOpened():
-                ret, frame = cap.read()
-                if not ret:
-                    break
-                frames.append(frame)
-            
-            cap.release()
-            os.unlink(tmp_path)
-            
-            return frames
-            
-        except Exception as e:
-            print(f"Video decode error: {e}")
-            return []
-    
-    def decode_audio(self, audio_data: str, sample_rate: int = 16000) -> Optional[np.ndarray]:
-        """Decode base64 audio data to waveform."""
-        try:
-            import librosa
-            import tempfile
-            import os
-            
-            audio_bytes = base64.b64decode(audio_data)
-            
-            with tempfile.NamedTemporaryFile(delete=False, suffix='.wav') as tmp_file:
-                tmp_file.write(audio_bytes)
-                tmp_path = tmp_file.name
-            
-            audio, _ = librosa.load(tmp_path, sr=sample_rate, mono=True)
-            os.unlink(tmp_path)
-            
-            return audio
-            
-        except Exception as e:
-            print(f"Audio decode error: {e}")
-            return None
+        self.media_decoder = MediaDecoder()
     
     def compute_face_similarity(
         self,
@@ -195,13 +146,15 @@ class VerificationEngine:
         """
         try:
             # Decode media
-            frames = self.decode_video(video_data)
-            audio_waveform = self.decode_audio(audio_data)
+            frames = self.media_decoder.decode_video(video_data)
+            audio_waveform = self.media_decoder.decode_audio(audio_data)
             
             if not frames:
+                logger.error("Failed to decode video")
                 return None, "Failed to decode video"
             
             if audio_waveform is None:
+                logger.error("Failed to decode audio")
                 return None, "Failed to decode audio"
             
             # Extract face embedding (single best frame)
@@ -246,6 +199,7 @@ class VerificationEngine:
             return score, None
             
         except Exception as e:
+            logger.error(f"Verification error: {e}", exc_info=True)
             return None, f"Verification error: {str(e)}"
 
 

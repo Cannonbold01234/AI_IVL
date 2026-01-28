@@ -65,14 +65,9 @@ app.add_middleware(
 # Exception handler for validation errors
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
-    """Handle Pydantic validation errors with better error messages."""
+    """Handle Pydantic validation errors."""
     errors = exc.errors()
-    error_messages = []
-    for error in errors:
-        field = " -> ".join(str(loc) for loc in error["loc"])
-        message = error["msg"]
-        error_messages.append(f"{field}: {message}")
-    
+    error_messages = [" -> ".join(str(loc) for loc in error["loc"]) + ": " + error["msg"] for error in errors]
     error_detail = "; ".join(error_messages)
     logger.warning(f"Validation error for {request.url.path}: {error_detail}")
     

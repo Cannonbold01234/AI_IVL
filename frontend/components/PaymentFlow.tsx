@@ -1,15 +1,13 @@
 'use client'
 
-import { useState, useEffect, useRef } from 'react'
+import { useState } from 'react'
 import { verifyPayment } from '@/lib/api'
 import {
-  getMediaStreams,
-  releaseMediaStreams,
   captureVideo,
   captureAudioWithTimestamps,
   blobToBase64,
-  createAudioWaveform,
 } from '@/lib/mediaCapture'
+import MediaCapture from './MediaCapture'
 
 interface PaymentFlowProps {
   userId: string
@@ -24,49 +22,11 @@ export default function PaymentFlow({ userId }: PaymentFlowProps) {
   const [videoStream, setVideoStream] = useState<MediaStream | null>(null)
   const [audioStream, setAudioStream] = useState<MediaStream | null>(null)
   const [expectedPhrase, setExpectedPhrase] = useState('')
-  const videoRef = useRef<HTMLVideoElement>(null)
-  const canvasRef = useRef<HTMLCanvasElement>(null)
-  const audioContextRef = useRef<AudioContext | null>(null)
-  const stopWaveformRef = useRef<(() => void) | null>(null)
 
-  useEffect(() => {
-    return () => {
-      releaseMediaStreams()
-      if (audioContextRef.current) {
-        audioContextRef.current.close()
-      }
-      if (stopWaveformRef.current) {
-        stopWaveformRef.current()
-      }
-    }
-  }, [])
-
-  const startCapture = async () => {
-    try {
-      setStatus('Initializing camera and microphone...')
-      const streams = await getMediaStreams()
-      setVideoStream(streams.videoStream)
-      setAudioStream(streams.audioStream)
-
-      if (videoRef.current) {
-        videoRef.current.srcObject = streams.videoStream
-      }
-
-      if (canvasRef.current && streams.audioStream) {
-        const audioContext = new (window.AudioContext ||
-          (window as any).webkitAudioContext)()
-        audioContextRef.current = audioContext
-        stopWaveformRef.current = createAudioWaveform(
-          audioContext,
-          streams.audioStream,
-          canvasRef.current
-        )
-      }
-
-      setStatus('Ready. Fill in payment details and click "Start Payment".')
-    } catch (error) {
-      setStatus(`Error accessing media: ${error}`)
-    }
+  const handleStreamsReady = (streams: { videoStream: MediaStream; audioStream: MediaStream }) => {
+    setVideoStream(streams.videoStream)
+    setAudioStream(streams.audioStream)
+    setStatus('Ready. Fill in payment details and click "Start Payment".')
   }
 
   const generatePhrase = (amount: number, description: string): string => {
@@ -224,45 +184,35 @@ export default function PaymentFlow({ userId }: PaymentFlowProps) {
         />
       </div>
 
-      <div className="video-container">
-        <video ref={videoRef} autoPlay muted playsInline />
-      </div>
+      <MediaCapture onStreamsReady={handleStreamsReady}>
+        {videoStream && !isCapturing && (
+          <button onClick={processPayment} disabled={!amount || !itemDescription}>
+            Start Payment
+          </button>
+        )}
 
-      <div className="waveform-container">
-        <canvas ref={canvasRef} style={{ width: '100%', height: '60px' }} />
-      </div>
+        {isSpeaking && expectedPhrase && (
+          <div className="prompt-text">
+            <strong>Say this phrase:</strong>
+            <br />
+            "{expectedPhrase}"
+          </div>
+        )}
 
-      {!videoStream && (
-        <button onClick={startCapture}>Initialize Camera & Microphone</button>
-      )}
-
-      {videoStream && !isCapturing && (
-        <button onClick={processPayment} disabled={!amount || !itemDescription}>
-          Start Payment
-        </button>
-      )}
-
-      {isSpeaking && expectedPhrase && (
-        <div className="prompt-text">
-          <strong>Say this phrase:</strong>
-          <br />
-          "{expectedPhrase}"
-        </div>
-      )}
-
-      {status && (
-        <div
-          className={`status ${
-            status.includes('successful')
-              ? 'success'
-              : status.includes('failed') || status.includes('Error')
-              ? 'error'
-              : 'info'
-          }`}
-        >
-          {status}
-        </div>
-      )}
+        {status && (
+          <div
+            className={`status ${
+              status.includes('successful')
+                ? 'success'
+                : status.includes('failed') || status.includes('Error')
+                ? 'error'
+                : 'info'
+            }`}
+          >
+            {status}
+          </div>
+        )}
+      </MediaCapture>
     </div>
   )
 }
